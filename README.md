@@ -14,6 +14,17 @@ An MCP (Model Context Protocol) server that provides AI assistants with programm
 - **Core Dump Analysis**: Load and analyze core dumps with custom initialization
 - **Flexible Initialization**: Run GDB scripts or commands on startup
 
+## Fixes in This Fork
+
+This fork focuses on making GDB MCP easier for AI agents to use in real debugging sessions:
+
+- Fixed execution commands returning too early. `run`, `continue`, `step`, `next`, and `finish` now wait until GDB reports `*stopped`, so breakpoint hits and crashes are returned with the same command.
+- Added a top-level `stopped` object to execution results, including stop reason, frame, thread, and breakpoint number when GDB provides them.
+- Fixed multi-line GDB command blocks. `commands ... end`, `define ... end`, `python ... end`, `if ... end`, and `while ... end` no longer deadlock.
+- Added per-command `timeout_sec` for long-running debug operations.
+- Added hardware breakpoint support with `hardware=true`.
+- Added an SSH stdio bridge example for running the MCP server on a remote VM while the MCP client runs locally.
+
 ## Architecture
 
 This server uses the **GDB/MI (Machine Interface)** protocol, which is the same interface used by professional IDEs. It provides:
