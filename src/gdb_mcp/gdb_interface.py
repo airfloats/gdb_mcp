@@ -331,7 +331,10 @@ class GDBSession:
             return True
 
     def _send_command_and_wait_for_prompt(
-        self, command: str, timeout_sec: float = DEFAULT_TIMEOUT_SEC
+        self,
+        command: str,
+        timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+        wait_for_stop: bool = False,
     ) -> dict[str, Any]:
         """
         Send a GDB/MI command with a token and wait for the (gdb) prompt.
@@ -384,7 +387,10 @@ class GDBSession:
                 "error": f"Failed to send command: {e}",
             }
 
-        # Read responses until we see the (gdb) prompt
+        # Read responses until command completion. Execution commands are async:
+        # GDB first returns ^running, then later emits *stopped when the inferior
+        # actually pauses. For debugging tools, returning before *stopped makes the
+        # next command consume stale breakpoint/stop output.
         # Timeout is based on inactivity, not total elapsed time
         # As long as GDB keeps producing output, we keep waiting
         command_responses: list[dict[str, Any]] = []
@@ -392,6 +398,7 @@ class GDBSession:
         start_time = time.time()
         last_activity_time = start_time  # Track when we last received output
         last_alive_check = start_time
+        result_received = False
 
         while time.time() - last_activity_time < timeout_sec:
             # Check if GDB is alive periodically (every 1 second) to avoid overhead
@@ -507,19 +514,35 @@ class GDBSession:
 
                     # Check if this is the result record for our command
                     if response_type == "result" and response_token == token:
-                        # Command complete - add result and return everything
+                        # Command result received. For normal commands this is
+                        # complete; for execution commands, wait for *stopped.
                         command_responses.append(response)
-                        logger.debug(f"Received result record for token {token}, command complete")
-                        return {
-                            "command_responses": command_responses,
-                            "async_notifications": async_notifications,
-                            "timed_out": False,
-                        }
+                        result_received = True
+                        logger.debug(f"Received result record for token {token}")
+                        if not wait_for_stop or response.get("message") == "error":
+                            return {
+                                "command_responses": command_responses,
+                                "async_notifications": async_notifications,
+                                "timed_out": False,
+                            }
+                        continue
 
                     # This is output related to our command (or truly async)
                     # For synchronous operation, assume it's command output
                     if response_token == token or response_token is None:
                         command_responses.append(response)
+                        if (
+                            wait_for_stop
+                            and result_received
+                            and response_type == "notify"
+                            and response.get("message") == "stopped"
+                        ):
+                            logger.debug("Received stopped notification for execution command")
+                            return {
+                                "command_responses": command_responses,
+                                "async_notifications": async_notifications,
+                                "timed_out": False,
+                            }
                     else:
                         # Response with different token - truly async or from old command
                         async_notifications.append(response)
@@ -579,6 +602,89 @@ class GDBSession:
         # CLI commands need to be wrapped with -interpreter-exec
         is_cli_command = not command.strip().startswith("-")
         actual_command = command
+        stripped_command = command.strip()
+        is_multiline = "\n" in stripped_command
+
+        if is_multiline:
+            try:
+                for line in stripped_command.split("\n"):
+                    self.controller.io_manager.stdin.write((line + "\n").encode())
+                self.controller.io_manager.stdin.flush()
+            except (BrokenPipeError, OSError) as e:
+                logger.error(f"Failed to send multi-line command: {e}")
+                return {
+                    "status": "error",
+                    "message": f"Failed to send command: {e}",
+                    "command": command,
+                }
+
+            result = self._send_command_and_wait_for_prompt(
+                "-gdb-show prompt",
+                timeout_sec,
+            )
+
+            if "error" in result:
+                error_response = {
+                    "status": "error",
+                    "message": result["error"],
+                    "command": command,
+                }
+                if result.get("fatal"):
+                    error_response["fatal"] = True
+                return error_response
+
+            if result.get("timed_out"):
+                return {
+                    "status": "error",
+                    "message": f"Timeout waiting for command response after {timeout_sec}s",
+                    "command": command,
+                }
+
+            parsed = self._parse_responses(result.get("command_responses", []))
+            console_output = ""
+            for payload in parsed.get("console", []):
+                if payload and payload.strip() != ">":
+                    console_output += payload
+
+            response: dict[str, Any] = {
+                "status": "success",
+                "command": command,
+                "output": console_output.strip() if console_output else "(no output)",
+            }
+            stop_event = self._extract_stop_event(parsed)
+            if stop_event:
+                response["stopped"] = stop_event
+            return response
+
+        first_word = stripped_command.split(maxsplit=1)[0] if stripped_command else ""
+        cli_execution_commands = {
+            "run",
+            "r",
+            "start",
+            "starti",
+            "continue",
+            "c",
+            "step",
+            "s",
+            "next",
+            "n",
+            "finish",
+            "until",
+            "advance",
+        }
+        mi_execution_prefixes = (
+            "-exec-run",
+            "-exec-continue",
+            "-exec-next",
+            "-exec-step",
+            "-exec-finish",
+            "-exec-until",
+        )
+        wait_for_stop = (
+            first_word in cli_execution_commands
+            if is_cli_command
+            else stripped_command.startswith(mi_execution_prefixes)
+        )
 
         if is_cli_command:
             # Escape backslashes and quotes in the command
@@ -587,7 +693,9 @@ class GDBSession:
             logger.debug(f"Wrapping CLI command: {command} -> {actual_command}")
 
         # Send command and wait for (gdb) prompt using the proper MI protocol
-        result = self._send_command_and_wait_for_prompt(actual_command, timeout_sec)
+        result = self._send_command_and_wait_for_prompt(
+            actual_command, timeout_sec, wait_for_stop=wait_for_stop
+        )
 
         # Check for errors
         if "error" in result:
@@ -617,14 +725,22 @@ class GDBSession:
             # Combine all console output
             console_output = "".join(parsed.get("console", []))
 
-            return {
+            response: dict[str, Any] = {
                 "status": "success",
                 "command": command,
                 "output": console_output.strip() if console_output else "(no output)",
             }
+            stop_event = self._extract_stop_event(parsed)
+            if stop_event:
+                response["stopped"] = stop_event
+            return response
         else:
             # For MI commands, return structured result
-            return {"status": "success", "command": command, "result": parsed}
+            response = {"status": "success", "command": command, "result": parsed}
+            stop_event = self._extract_stop_event(parsed)
+            if stop_event:
+                response["stopped"] = stop_event
+            return response
 
     def _parse_responses(self, responses: list[dict]) -> dict[str, Any]:
         """Parse GDB/MI responses into a structured format."""
@@ -655,6 +771,13 @@ class GDBSession:
                 notify_list.append(response.get("payload"))
 
         return parsed
+
+    def _extract_stop_event(self, parsed: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """Return the latest GDB/MI stopped event, if this command produced one."""
+        for event in reversed(parsed.get("notify", [])):
+            if isinstance(event, dict) and "reason" in event:
+                return event
+        return None
 
     def _extract_mi_result(self, result: dict[str, Any]) -> Optional[dict[str, Any]]:
         """
@@ -826,7 +949,11 @@ class GDBSession:
         }
 
     def set_breakpoint(
-        self, location: str, condition: Optional[str] = None, temporary: bool = False
+        self,
+        location: str,
+        condition: Optional[str] = None,
+        temporary: bool = False,
+        hardware: bool = False,
     ) -> dict[str, Any]:
         """
         Set a breakpoint at the specified location.
@@ -835,6 +962,7 @@ class GDBSession:
             location: Location (function name, file:line, *address)
             condition: Optional condition expression
             temporary: Whether this is a temporary breakpoint
+            hardware: Whether to use a hardware-assisted breakpoint
 
         Returns:
             Dict with breakpoint information
@@ -843,6 +971,9 @@ class GDBSession:
 
         if temporary:
             cmd_parts.append("-t")
+
+        if hardware:
+            cmd_parts.append("-h")
 
         if condition:
             # Escape backslashes and quotes in the condition
@@ -968,7 +1099,11 @@ class GDBSession:
 
         return {"status": "success", "message": f"Breakpoint {number} disabled"}
 
-    def run(self, args: Optional[list[str]] = None) -> dict[str, Any]:
+    def run(
+        self,
+        args: Optional[list[str]] = None,
+        timeout_sec: int = DEFAULT_TIMEOUT_SEC,
+    ) -> dict[str, Any]:
         """
         Run the program (start execution from the beginning).
 
@@ -992,9 +1127,9 @@ class GDBSession:
                 return result
 
         # Run the program - execute_command waits for (gdb) prompt
-        return self.execute_command("-exec-run")
+        return self.execute_command("-exec-run", timeout_sec=timeout_sec)
 
-    def continue_execution(self) -> dict[str, Any]:
+    def continue_execution(self, timeout_sec: int = DEFAULT_TIMEOUT_SEC) -> dict[str, Any]:
         """
         Continue execution of the program.
 
@@ -1004,9 +1139,9 @@ class GDBSession:
         Returns:
             Dict with status and execution result
         """
-        return self.execute_command("-exec-continue")
+        return self.execute_command("-exec-continue", timeout_sec=timeout_sec)
 
-    def step(self) -> dict[str, Any]:
+    def step(self, timeout_sec: int = DEFAULT_TIMEOUT_SEC) -> dict[str, Any]:
         """
         Step into (single source line, entering functions).
 
@@ -1016,9 +1151,9 @@ class GDBSession:
         Returns:
             Dict with status and execution result
         """
-        return self.execute_command("-exec-step")
+        return self.execute_command("-exec-step", timeout_sec=timeout_sec)
 
-    def next(self) -> dict[str, Any]:
+    def next(self, timeout_sec: int = DEFAULT_TIMEOUT_SEC) -> dict[str, Any]:
         """
         Step over (next source line, not entering functions).
 
@@ -1028,7 +1163,7 @@ class GDBSession:
         Returns:
             Dict with status and execution result
         """
-        return self.execute_command("-exec-next")
+        return self.execute_command("-exec-next", timeout_sec=timeout_sec)
 
     def interrupt(self) -> dict[str, Any]:
         """

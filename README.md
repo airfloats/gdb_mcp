@@ -7,6 +7,9 @@ An MCP (Model Context Protocol) server that provides AI assistants with programm
 - **Full GDB Control**: Start sessions, execute commands, control program execution
 - **Thread Analysis**: Inspect threads, get backtraces, analyze thread states
 - **Breakpoint Management**: Set conditional breakpoints, temporary breakpoints
+- **Hardware Breakpoints**: Use CPU debug registers when software breakpoints are not suitable
+- **Multi-line Commands**: Send `commands`, `define`, `python`, and other GDB command blocks
+- **Blocking Execution Control**: `run`, `continue`, `step`, `next`, and `finish` wait until the target stops
 - **Variable Inspection**: Evaluate expressions, inspect variables and registers
 - **Core Dump Analysis**: Load and analyze core dumps with custom initialization
 - **Flexible Initialization**: Run GDB scripts or commands on startup
@@ -117,7 +120,7 @@ The GDB MCP Server provides 22 tools for controlling GDB debugging sessions:
 - `gdb_get_frame_info` - Get information about the current frame
 
 **Breakpoint Management:**
-- `gdb_set_breakpoint` - Set breakpoints with optional conditions
+- `gdb_set_breakpoint` - Set breakpoints with optional conditions, temporary mode, or hardware mode
 - `gdb_list_breakpoints` - List all breakpoints with structured data
 - `gdb_delete_breakpoint` - Delete a breakpoint by number
 - `gdb_enable_breakpoint` - Enable a breakpoint
@@ -244,11 +247,11 @@ which gdb
 gdb --version
 ```
 
-**Timeout Errors / Commands Not Responding**
+**Long-running Execution**
 
-The program is likely still running! When a program is running, GDB is busy and won't respond to other commands.
+Execution commands block until the target stops, exits, crashes, or times out. For long-running programs, pass a larger `timeout_sec` to `gdb_execute_command`, `gdb_continue`, `gdb_step`, or `gdb_next`.
 
-**Solution:** Use `gdb_interrupt` to pause the running program, then other commands will work.
+If the target is still running after the timeout, use `gdb_interrupt` to pause it.
 
 **Program States:**
 - **Not started**: Use `gdb_execute_command` with "run" or "start"

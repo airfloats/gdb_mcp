@@ -9,7 +9,7 @@ from typing import Any, Optional
 from mcp.server import Server
 from mcp.types import Tool, TextContent
 from pydantic import BaseModel, Field
-from .gdb_interface import GDBSession
+from .gdb_interface import DEFAULT_TIMEOUT_SEC, GDBSession
 
 # Set up logging - use GDB_MCP_LOG_LEVEL environment variable
 log_level = os.environ.get("GDB_MCP_LOG_LEVEL", "INFO").upper()
@@ -124,6 +124,10 @@ class StartSessionArgs(BaseModel):
 class ExecuteCommandArgs(BaseModel):
     session_id: int = Field(..., description="Session ID from gdb_start_session")
     command: str = Field(..., description="GDB command to execute")
+    timeout_sec: int = Field(
+        DEFAULT_TIMEOUT_SEC,
+        description="Seconds to wait for this GDB command to complete",
+    )
 
 
 class GetBacktraceArgs(BaseModel):
@@ -137,6 +141,7 @@ class SetBreakpointArgs(BaseModel):
     location: str = Field(..., description="Breakpoint location (function, file:line, or *address)")
     condition: Optional[str] = Field(None, description="Conditional expression")
     temporary: bool = Field(False, description="Whether breakpoint is temporary")
+    hardware: bool = Field(False, description="Whether to use a hardware-assisted breakpoint")
 
 
 class EvaluateExpressionArgs(BaseModel):
@@ -179,6 +184,15 @@ class SessionIdArgs(BaseModel):
     session_id: int = Field(..., description="Session ID from gdb_start_session")
 
 
+class ExecutionControlArgs(SessionIdArgs):
+    """Arguments for commands that resume or step the inferior."""
+
+    timeout_sec: int = Field(
+        DEFAULT_TIMEOUT_SEC,
+        description="Seconds to wait for the program to stop again",
+    )
+
+
 # List available tools
 @app.list_tools()
 async def list_tools() -> list[Tool]:
@@ -210,6 +224,8 @@ async def list_tools() -> list[Tool]:
                 "Execute a GDB command. Supports both CLI and MI commands. "
                 "CLI commands (like 'info breakpoints', 'list', 'print x') are automatically "
                 "handled and their output is formatted for readability. "
+                "Multi-line commands (like 'commands', 'define', 'python') are supported; "
+                "separate lines with \\n. "
                 "MI commands (starting with '-', like '-break-list', '-exec-run') return "
                 "structured data. "
                 "NOTE: For calling functions in the target process, prefer using the dedicated "
@@ -286,6 +302,7 @@ async def list_tools() -> list[Tool]:
             description=(
                 "Set a breakpoint at a function, file:line, or address. "
                 "Supports conditional breakpoints and temporary breakpoints. "
+                "Supports hardware-assisted breakpoints with hardware=true. "
                 "Returns breakpoint details including number, address, and location. "
                 "Use gdb_list_breakpoints to verify breakpoints were set correctly. "
                 "Requires session_id parameter (obtained from gdb_start_session)."
@@ -343,7 +360,7 @@ async def list_tools() -> list[Tool]:
                 "If the program is already running, this will fail - use gdb_interrupt to pause it first. "
                 "Requires session_id parameter (obtained from gdb_start_session)."
             ),
-            inputSchema=SessionIdArgs.model_json_schema(),
+            inputSchema=ExecutionControlArgs.model_json_schema(),
         ),
         Tool(
             name="gdb_step",
@@ -353,7 +370,7 @@ async def list_tools() -> list[Tool]:
                 "Use this for single-stepping through code to debug line-by-line. "
                 "Requires session_id parameter (obtained from gdb_start_session)."
             ),
-            inputSchema=SessionIdArgs.model_json_schema(),
+            inputSchema=ExecutionControlArgs.model_json_schema(),
         ),
         Tool(
             name="gdb_next",
@@ -363,7 +380,7 @@ async def list_tools() -> list[Tool]:
                 "Use this to step over function calls without entering them. "
                 "Requires session_id parameter (obtained from gdb_start_session)."
             ),
-            inputSchema=SessionIdArgs.model_json_schema(),
+            inputSchema=ExecutionControlArgs.model_json_schema(),
         ),
         Tool(
             name="gdb_interrupt",
@@ -466,7 +483,10 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
                 }
             elif name == "gdb_execute_command":
                 exec_args: ExecuteCommandArgs = ExecuteCommandArgs(**arguments)
-                result = session.execute_command(command=exec_args.command)
+                result = session.execute_command(
+                    command=exec_args.command,
+                    timeout_sec=exec_args.timeout_sec,
+                )
 
             elif name == "gdb_get_status":
                 result = session.get_status()
@@ -498,6 +518,7 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
                     location=bp_args.location,
                     condition=bp_args.condition,
                     temporary=bp_args.temporary,
+                    hardware=bp_args.hardware,
                 )
 
             elif name == "gdb_list_breakpoints":
@@ -516,13 +537,16 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
                 result = session.disable_breakpoint(number=dis_bp_args.number)
 
             elif name == "gdb_continue":
-                result = session.continue_execution()
+                exec_args = ExecutionControlArgs(**arguments)
+                result = session.continue_execution(timeout_sec=exec_args.timeout_sec)
 
             elif name == "gdb_step":
-                result = session.step()
+                exec_args = ExecutionControlArgs(**arguments)
+                result = session.step(timeout_sec=exec_args.timeout_sec)
 
             elif name == "gdb_next":
-                result = session.next()
+                exec_args = ExecutionControlArgs(**arguments)
+                result = session.next(timeout_sec=exec_args.timeout_sec)
 
             elif name == "gdb_interrupt":
                 result = session.interrupt()

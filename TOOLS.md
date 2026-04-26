@@ -99,6 +99,7 @@ structured output and can be separately permissioned.
    - Examples: `info breakpoints`, `list`, `print x`, `run`, `backtrace`
    - Output is formatted as readable text
    - These are the commands you'd type in interactive GDB
+   - Multi-line blocks are supported, for example `commands ... end`, `define ... end`, and `python ... end`
 
 2. **MI Commands** (Machine Interface commands, start with `-`):
    - Examples: `-break-list`, `-exec-run`, `-data-evaluate-expression`
@@ -174,12 +175,14 @@ Set a breakpoint at a location.
 - `location`: Function name, file:line, or *address
 - `condition` (optional): Conditional expression
 - `temporary`: Whether breakpoint is temporary (default: false)
+- `hardware`: Whether to use a hardware-assisted breakpoint (default: false)
 
 **Examples:**
 - `location: "main"` - Break at main function
 - `location: "foo.c:42"` - Break at line 42 of foo.c
 - `location: "*0x12345678"` - Break at memory address
 - `condition: "x > 10"` - Only break when x > 10
+- `hardware: true` - Use a CPU debug-register breakpoint. Set hardware breakpoints after the target has started.
 
 ### `gdb_list_breakpoints`
 List all breakpoints with structured data.
@@ -234,15 +237,21 @@ Continue execution until next breakpoint.
 
 **IMPORTANT:** Only use when program is PAUSED (at a breakpoint). If program hasn't started, use `gdb_execute_command` with "run" instead.
 
+Returns a top-level `stopped` object when the target stops, including fields such as `reason`, `frame`, `thread-id`, and `bkptno`.
+
 ### `gdb_step`
 Step into next instruction (enters functions).
 
 **IMPORTANT:** Only works when program is PAUSED at a specific location.
 
+Returns a top-level `stopped` object when the target stops.
+
 ### `gdb_next`
 Step over to next line (doesn't enter functions).
 
 **IMPORTANT:** Only works when program is PAUSED at a specific location.
+
+Returns a top-level `stopped` object when the target stops.
 
 ### `gdb_interrupt`
 Interrupt (pause) a running program.

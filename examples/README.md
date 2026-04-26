@@ -10,6 +10,7 @@ This directory contains example programs and scripts to help you test and unders
 - `Makefile` - Build script for the sample program
 - `setup.gdb` - Example GDB initialization script
 - `USAGE_GUIDE.md` - Step-by-step guide for using the MCP server
+- `gdb_mcp_ssh_bridge.py` - Optional stdio bridge for running the MCP server on a remote machine over SSH
 
 ## Quick Start
 
