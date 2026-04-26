@@ -78,6 +78,53 @@ Add this to your Claude Desktop configuration file:
 
 **For other installation methods and MCP clients, see [INSTALL.md](INSTALL.md#step-5-configure-your-mcp-client).**
 
+### opencode
+
+Add a project-level `opencode.json`:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "gdb": {
+      "type": "local",
+      "command": ["gdb-mcp-server"],
+      "enabled": true,
+      "timeout": 20000
+    }
+  }
+}
+```
+
+For remote VM debugging, run the MCP server over SSH with the bridge example:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "gdb_remote": {
+      "type": "local",
+      "command": ["python", "examples/gdb_mcp_ssh_bridge.py"],
+      "enabled": true,
+      "timeout": 20000,
+      "env": {
+        "GDB_MCP_SSH_HOST": "your-vm-host",
+        "GDB_MCP_SSH_USER": "root",
+        "GDB_MCP_REMOTE_COMMAND": "cd /path/to/gdb-mcp && GDB_MCP_LOG_LEVEL=ERROR exec ./venv/bin/python -m gdb_mcp"
+      }
+    }
+  }
+}
+```
+
+Use SSH keys when possible. If password auth is required, set `GDB_MCP_SSH_PASSWORD` in your shell environment instead of committing it to `opencode.json`.
+
+Start opencode from the project directory and tell the agent:
+
+```text
+use gdb_remote
+```
+
 ## Environment Variables
 
 The GDB MCP Server supports the following environment variables:
